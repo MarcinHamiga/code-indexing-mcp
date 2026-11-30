@@ -239,6 +239,24 @@ def test_svelte_5_syntax_does_not_flag_parse_errors() -> None:
     assert any(chunk.symbol == "script" for chunk in result.chunks)
 
 
+def test_kotlin_annotated_function_type_does_not_flag_parse_errors() -> None:
+    """The Kotlin grammar before language-pack 1.23.1 rejected marker annotations."""
+    source = (
+        b"typealias Content = @Composable () -> Unit\n"
+        b"\n"
+        b"private fun Section(title: String, content: @Composable () -> Unit) {\n"
+        b"    content()\n"
+        b"}\n"
+        b"\n"
+        b"class Panel(var section: (@Composable (String, Int) -> Unit)? = null)\n"
+    )
+
+    result = TreeSitterExtractor().extract(Path("a.kt"), "kotlin", source)
+
+    assert result.has_errors is False
+    assert any(chunk.symbol == "Section" for chunk in result.chunks)
+
+
 def test_deeply_nested_type_expressions_do_not_overflow_the_stack() -> None:
     """EXT-8: deep type nesting used to raise RecursionError and fail the whole file."""
     extractor = TreeSitterExtractor()

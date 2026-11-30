@@ -33,11 +33,12 @@ dependencies = [
     "tree-sitter-javascript>=0.23,<0.26",
     "tree-sitter-json>=0.24,<0.25",
     "tree-sitter-lua>=0.5,<0.6",
-    # GDScript has no grammar package of its own on PyPI. This pack bundles one
-    # shared library covering many grammars (~4 MB installed) and is used for
-    # GDScript only; every other language keeps its dedicated package so its
-    # version moves independently.
-    "tree-sitter-language-pack>=1.13,<2",
+    # GDScript has no grammar package of its own on PyPI; the pack also supplies
+    # other grammars that would otherwise need a separate package. 1.24.1 carries
+    # the Kotlin annotated-function-type fix (1.13.7 predates it) and is the
+    # newest version whose Zig grammar still matches `Decl` in queries/zig.scm;
+    # 1.25+ renamed it.
+    "tree-sitter-language-pack>=1.24.1,<1.25",
     "tree-sitter-python>=0.23,<0.26",
     "tree-sitter-rust>=0.24,<0.25",
     "tree-sitter-sql>=0.3.11,<0.4",
