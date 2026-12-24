@@ -254,6 +254,7 @@ def _measure(
         "embedding_backend": report.embedding_backend,
         "embedding_batch_size": report.embedding_batch_size,
         "embedding_cache_status": report.embedding_cache_status,
+        "embedding_cache_setup_ms": report.embedding_cache_setup_ms,
         "embedding_cache_lookup_ms": report.embedding_cache_lookup_ms,
         "embedding_cache_write_ms": report.embedding_cache_write_ms,
         "embedding_artifact_digest": report.embedding_artifact_digest,

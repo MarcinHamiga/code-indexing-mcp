@@ -523,6 +523,24 @@ def test_eviction_reads_oldest_entries_in_batches(tmp_path: Path) -> None:
         assert len([q for q in sql if "ORDER BY written_at_ns" in q]) <= 3
 
 
+@pytest.mark.parametrize("timestamps", [(10, 10, 10, 10), (10, 11, 9, 12)])
+def test_bulk_eviction_reorders_inserts_when_clock_stalls_or_rewinds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timestamps: tuple[int, ...]
+) -> None:
+    clock = iter(timestamps)
+    monkeypatch.setattr("code_indexing_mcp.passage_cache.time.time_ns", lambda: next(clock))
+    size = encode_segments(_segments(), dimension=DIMENSION).payload_bytes
+    with PassageEmbeddingCache(
+        tmp_path / "cache", dimension=DIMENSION, max_payload_bytes=2 * size
+    ) as cache:
+        cache.put_many({key: _segments() for key in "bc"})
+        # Inserting a evicts b. The new a sorts before the prefetched c,
+        # so inserting d must evict a, just as a separate write would.
+        cache.put_many({key: _segments() for key in "ad"})
+        assert set(cache.get_many(list("abcd"))) == {"c", "d"}
+        assert cache.payload_bytes == 2 * size
+
+
 def test_bulk_eviction_matches_sequential_replacements(tmp_path: Path) -> None:
     from code_indexing_mcp.passage_cache import PassageCacheEntry
 

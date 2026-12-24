@@ -9,9 +9,11 @@ provider that never initialises -- not the embedding arithmetic.
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Callable
 from multiprocessing.connection import Connection
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -37,8 +39,9 @@ from code_indexing_mcp.embedding import (
 from code_indexing_mcp.embedding_worker import EmbeddingWorkerSession, WorkerConfig, WorkerTarget
 from code_indexing_mcp.errors import CodeIndexingError, ErrorCode
 from code_indexing_mcp.extractor import TreeSitterExtractor
+from code_indexing_mcp.history import HistoryStore
 from code_indexing_mcp.indexing import Indexer
-from code_indexing_mcp.models import ProjectInfo
+from code_indexing_mcp.models import IndexProgress, ProjectInfo
 from code_indexing_mcp.passage_backend import PassageBackendSession
 from code_indexing_mcp.passage_cache import PassageCacheNamespace, PassageReuseContext
 from code_indexing_mcp.projects import initialize_project
@@ -256,7 +259,9 @@ def _repository(tmp_path: Path, files: int = 3) -> Path:
     return root
 
 
-def test_fresh_passage_sessions_reuse_before_starting_workers(tmp_path: Path) -> None:
+def test_fresh_passage_sessions_reuse_before_starting_workers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     root = tmp_path / "repo"
     root.mkdir()
     source = root / "main.py"
@@ -266,11 +271,13 @@ def test_fresh_passage_sessions_reuse_before_starting_workers(tmp_path: Path) ->
     cache_path = tmp_path / "passage.sqlite3"
     sessions: list[PassageBackendSession] = []
     worker_starts: list[int] = []
+    now_ns = 0
 
     def cache_factory(current_project: ProjectInfo, force: bool) -> PassageReuseContext:
-        return PassageReuseContext(
-            cache_path,
-            PassageCacheNamespace(
+        def resolve() -> tuple[PassageCacheNamespace, ...]:
+            nonlocal now_ns
+            now_ns += 150_000_000
+            namespace = PassageCacheNamespace(
                 project_id=current_project.id,
                 artifact_digest="artifact",
                 tokenizer_digest="tokenizer",
@@ -278,7 +285,12 @@ def test_fresh_passage_sessions_reuse_before_starting_workers(tmp_path: Path) ->
                 runtime_version="test",
                 dimension=DIMENSION,
                 precision="float32-le",
-            ),
+            )
+            return (namespace,)
+
+        return PassageReuseContext(
+            cache_path,
+            namespace_factory=resolve,
             force=force,
             producer_matches=lambda producer: getattr(producer, "backend_used", None) == "cpu",
         )
@@ -294,7 +306,15 @@ def test_fresh_passage_sessions_reuse_before_starting_workers(tmp_path: Path) ->
     source.write_text(changed)
     partial = indexer.index(project)
     source.write_text("\n" + changed)
-    all_hit = indexer.index(project)
+    # Advance only during identity resolution on this cache-only run.
+    clock = SimpleNamespace(
+        monotonic_ns=lambda: now_ns, monotonic=time.monotonic, time_ns=time.time_ns
+    )
+    monkeypatch.setattr("code_indexing_mcp.indexing.time", clock)
+    monkeypatch.setattr("code_indexing_mcp.passage_cache.time", clock)
+    indexer.history = HistoryStore(tmp_path / "history")
+    snapshots: list[IndexProgress] = []
+    all_hit = indexer.index(project, on_progress=snapshots.append)
 
     assert cold.reused_candidates == 0
     assert partial.reused_candidates == 1
@@ -302,6 +322,13 @@ def test_fresh_passage_sessions_reuse_before_starting_workers(tmp_path: Path) ->
     assert all_hit.reused_candidates == 2
     assert all_hit.embedded_segments == 0
     assert all_hit.worker_used is False
+    assert all_hit.duration_ms == 150
+    assert all_hit.embed_ms == all_hit.embed_duration_ms == 0
+    assert all_hit.embedding_cache_setup_ms == 150
+    assert all_hit.embedding_cache_lookup_ms == all_hit.embedding_cache_write_ms == 0
+    assert snapshots[-1].phase_durations_ms["cache_setup"] == 150
+    assert snapshots[-1].phase_durations_ms["embed"] == 0
+    assert indexer.history.list_runs(project.id).runs[0].embedding_cache_setup_ms == 150
     assert len(sessions) == 3
     assert len(worker_starts) == 2
 

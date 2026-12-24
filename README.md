@@ -529,6 +529,9 @@ results, while `embedded_segments` and `embedded_tokens` count work sent to the 
 Forced indexing and strict accelerator mode bypass passage reuse. The first nonempty lookup
 resolves the model identity and opens the cache. An ordinary run with no candidates reports
 `disabled`. Unused and bypassed caches leave the artifact and tokenizer digests unset.
+Reports and run history record identity resolution and cache opening in `embedding_cache_setup_ms`.
+This time counts toward total run duration and is excluded from embedding, lookup and write times.
+Live progress exposes it under `phase_durations_ms.cache_setup`.
 A cache hit can avoid worker startup. Writes require a verified tokenizer and producer. MLX
 identities include the locally resolved converted weights and conversion version; reuse stays
 disabled until that conversion exists.

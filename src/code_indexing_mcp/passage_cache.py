@@ -522,9 +522,9 @@ class PassageEmbeddingCache:
                     "SELECT payload_bytes FROM cache_meta WHERE singleton = 1"
                 ).fetchone()[0]
             )
-            # The writer lock keeps this page stable across inserts. Consume it
-            # in FIFO order, dropping keys we replace before their turn.
-            victims: OrderedDict[str, int] = OrderedDict()
+            # The writer lock excludes other writers. Keep the oldest rows
+            # ordered and drop keys we replace before their turn.
+            victims: OrderedDict[str, tuple[int, int]] = OrderedDict()
             for entry, value in encoded:
                 if value.payload_bytes > self.max_payload_bytes:
                     continue
@@ -537,20 +537,26 @@ class PassageEmbeddingCache:
                     payload_bytes -= int(previous[0])
                 while payload_bytes + value.payload_bytes > self.max_payload_bytes:
                     if not victims:
-                        victims.update(
-                            connection.execute(
-                                "SELECT cache_key, payload_bytes FROM entries "
-                                "ORDER BY written_at_ns, cache_key LIMIT ?",
-                                (MAX_SQL_KEYS,),
-                            ).fetchall()
-                        )
+                        for key, size, stamp in connection.execute(
+                            "SELECT cache_key, payload_bytes, written_at_ns FROM entries "
+                            "ORDER BY written_at_ns, cache_key LIMIT ?",
+                            (MAX_SQL_KEYS,),
+                        ):
+                            victims[key] = (size, stamp)
                         if not victims:
                             break
-                    old_key, old_size = victims.popitem(last=False)
+                    old_key, (old_size, _) = victims.popitem(last=False)
                     connection.execute("DELETE FROM entries WHERE cache_key = ?", (old_key,))
                     payload_bytes -= old_size
                 if payload_bytes + value.payload_bytes > self.max_payload_bytes:
                     continue
+                written_at_ns = time.time_ns()
+                if victims:
+                    # A tied or backwards clock can put this insert ahead of
+                    # remaining victims. Refresh the page on the next eviction.
+                    last_key = next(reversed(victims))
+                    if (written_at_ns, entry.key) < (victims[last_key][1], last_key):
+                        victims.clear()
                 connection.execute(
                     "INSERT INTO entries "
                     "(cache_key, metadata, vectors, checksum, payload_bytes, written_at_ns) "
@@ -561,7 +567,7 @@ class PassageEmbeddingCache:
                         value.vectors,
                         value.checksum,
                         value.payload_bytes,
-                        time.time_ns(),
+                        written_at_ns,
                     ),
                 )
                 payload_bytes += value.payload_bytes
@@ -622,26 +628,34 @@ class PassageReuseContext:
         )
         self.reused_candidates = 0
         self.reused_segments = 0
+        self.setup_duration_ms = 0
         self.lookup_duration_ns = 0
         self.write_duration_ns = 0
         self._cache: PassageEmbeddingCache | None = None
 
     def __enter__(self) -> PassageReuseContext:
         if self.status == "pending":
-            self._open()
+            self.prepare()
         return self
 
-    def _resolve_if_needed(self) -> None:
+    def prepare(self) -> None:
+        """Resolve identity and open the cache once, before timing the first batch."""
         # An unused run leaves the cache disabled and the digests absent.
         # Resolve once, even if the required local artifacts are unavailable.
-        if self._namespace_factory is None or self.status == "bypassed":
+        if self.status == "bypassed" or (
+            self._namespace_factory is None and self.status != "pending"
+        ):
             return
-        namespaces = self._namespace_factory()
-        self._namespace_factory = None
-        if namespaces:
-            self.namespace = namespaces[0]
-            self.alternate_namespaces = namespaces[1:]
+        started = time.monotonic_ns()
+        if self._namespace_factory is not None:
+            namespaces = self._namespace_factory()
+            self._namespace_factory = None
+            if namespaces:
+                self.namespace = namespaces[0]
+                self.alternate_namespaces = namespaces[1:]
+        if self.namespace is not None:
             self._open()
+        self.setup_duration_ms = (time.monotonic_ns() - started) // 1_000_000
 
     def _open(self) -> None:
         assert self.namespace is not None
@@ -678,7 +692,7 @@ class PassageReuseContext:
     ) -> tuple[dict[int, list[EmbeddedSegment]], list[int]]:
         """Return identity- and payload-validated hits plus miss positions."""
         if candidates:
-            self._resolve_if_needed()
+            self.prepare()
         misses = list(range(len(candidates)))
         cache = self._cache
         namespace = self.namespace
@@ -726,7 +740,7 @@ class PassageReuseContext:
     ) -> None:
         """Store complete successful misses when the producer is still known."""
         if results:
-            self._resolve_if_needed()
+            self.prepare()
         cache = self._cache
         namespace = self.namespace
         if self.status != "active" or cache is None or namespace is None or not results:
