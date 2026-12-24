@@ -559,7 +559,6 @@ class Application:
             )
 
             def passage_cache(current_project: ProjectInfo, force: bool) -> PassageReuseContext:
-                namespace = self.backends.passage_cache_namespace(current_project.id)
                 cpu_producer = passage_producer(CPU_BACKEND)
                 # What a session reports having embedded on, mapped to the
                 # identity its vectors are cached under.
@@ -569,22 +568,21 @@ class Application:
                     if descriptor is not None
                 }
 
-                # A run that selected an accelerator may still embed on CPU
-                # (below the crossover, or after a degradation). Those are CPU
-                # vectors: they are stored under the CPU namespace and served
-                # from either, which is the mix a deferred run already puts in
-                # one index. Accelerator vectors only ever go under the
-                # accelerator's namespace, so neither producer is mislabelled.
-                cpu_namespace = (
-                    self.backends.cpu_passage_cache_namespace(current_project.id)
-                    if namespace is not None and namespace.producer != cpu_producer
-                    else None
-                )
-                by_producer = {
-                    candidate.producer: candidate
-                    for candidate in (namespace, cpu_namespace)
-                    if candidate is not None
-                }
+                by_producer: dict[str, PassageCacheNamespace] = {}
+
+                def namespaces() -> tuple[PassageCacheNamespace, ...]:
+                    primary = self.backends.passage_cache_namespace(current_project.id)
+                    if primary is None:
+                        return ()
+                    by_producer[primary.producer] = primary
+                    # A small or degraded accelerator run can embed on CPU.
+                    # Accept both identities, but write only under the producer
+                    # that actually ran. The primary takes precedence on reads.
+                    if primary.producer != cpu_producer:
+                        cpu = self.backends.cpu_passage_cache_namespace(current_project.id)
+                        if cpu is not None:
+                            by_producer[cpu.producer] = cpu
+                    return tuple(by_producer.values())
 
                 def producer_namespace(producer: object) -> PassageCacheNamespace | None:
                     backend = getattr(producer, "backend_used", None)
@@ -593,10 +591,9 @@ class Application:
 
                 return PassageReuseContext(
                     paths.cache / "passage-embeddings.sqlite3",
-                    namespace,
+                    namespace_factory=namespaces,
                     force=force,
                     strict=self.settings.embedding_strict,
-                    alternate_namespaces=[cpu_namespace] if cpu_namespace is not None else [],
                     producer_namespace=producer_namespace,
                 )
 

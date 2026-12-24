@@ -237,6 +237,8 @@ def _worker_main(connection: Connection, config: WorkerConfig) -> None:
             if command == "stop":
                 return
             if command == "initialize":
+                if config.accelerator == Accelerator.MLX.value:
+                    model.set_cache_limit(payload or 0)
                 # Reaching here already proves the model loaded and, for an
                 # accelerator, that its provider initialised. Report what the
                 # session settled on rather than what was requested.
@@ -443,7 +445,12 @@ class EmbeddingWorkerSession:
         # spawn returns as soon as the process exists, and what a run actually
         # waits for is the model being on the device and answering.
         started = time.monotonic_ns()
-        status, payload = self._request("initialize", None)
+        # Older external workers ignore the initialize payload but reject
+        # unknown WorkerConfig fields. Keep their configuration compatible.
+        cache_bytes = None
+        if self.config.accelerator == Accelerator.MLX.value:
+            cache_bytes = min(128 * 1024**2, self.effective_ceiling_bytes // 32)
+        status, payload = self._request("initialize", cache_bytes)
         self.load_duration_ns = time.monotonic_ns() - started
         if status != "initialized":
             raise CodeIndexingError(

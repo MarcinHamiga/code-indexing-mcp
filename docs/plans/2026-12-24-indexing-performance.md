@@ -49,6 +49,55 @@ For each step reproduce failure before editing, rerun the focused tests, then ru
 `uv run pytest -n auto --dist worksteal`. Run the additional Apple Silicon gate
 with `uv run --with "mlx==0.32.0" --with "onnx>=1.22,<2" pytest tests/test_mlx_backend.py`.
 
+## Phase 1 verification on the M4 Pro
+
+- **SQLite** — The writer keeps a page of up to 100 eviction candidates under the
+  transaction lock. It removes replaced keys from the page and consumes the rest
+  oldest first. This retains sequential replacement semantics even if a key occurs
+  twice. On a saturated temporary database with a 5,263,360-byte quota and 640-float
+  vectors, twelve transactions of 256 new keys each gave median times of 7.8 and
+  8.2 ms in two runs. The equal-size regression test requires at most three age
+  queries for 256 writes, down from 256. A separate randomized comparison across
+  four quotas matched the keys, vectors and byte counts of 8,192 sequential writes.
+- **MLX** — With a 4 GiB worker ceiling, the configured target was 128 MiB.
+  The patched worker loader produced exactly equal vectors for 192 mixed-length
+  passages with and without explicit cache clearing. MLX reported 138.9 MiB retained
+  after the last batch in one run and 130.1 MiB in another. The allocator target is
+  soft. The RSS guard remains in place. The budget travels in the initialize
+  message so older workers can ignore it without rejecting their configuration.
+- **Identity resolution** — An unused production context opens no SQLite connection.
+  Forced and strict runs leave both digests unset. A missing primary identity disables
+  reuse for that run after one attempt. CPU fallback results are written under the
+  CPU identity and can be retrieved by a later MLX-selected run.
+
+### End-to-end check
+
+The standard suite passed with 3,046 tests and 10 skips. The separate Apple Silicon
+suite passed all 13 MLX tests. The opt-in accelerator check preserved CPU rankings
+and vector similarity. Its 1,000-chunk forced-build speed check includes first-run
+calibration when enabled. The accelerator also times a CPU reference during teardown
+(`PassageBackendSession._measure_reference`). The CPU-only run skips that step.
+
+| Run | CPU | MLX | CPU time / MLX time |
+| --- | ---: | ---: | ---: |
+| 7b0b585, default calibration | 8.16 s | 8.50 s | 0.96× |
+| Phase 1, default calibration | 7.79 s | 7.57 s | 1.03× |
+| Phase 1, calibration disabled | 7.27 s | 4.05 s | 1.80× |
+
+Both default runs missed the optional 1.25× target. The last row isolates the effect
+of skipping calibration on this workload. It does not measure the speedup from
+Phase 1 alone. Defaults remain unchanged.
+
+To reproduce offline, point `CODE_INDEXING_MODEL_TEST_CACHE` at the prepared model
+directory and `CODE_INDEXING_ACCEL_ENV` at the verified record. Set
+`CODE_INDEXING_TEST_ACCELERATOR=mlx`, `HF_HUB_OFFLINE=1` and `PYTHONPATH=$PWD/src`
+for both interpreters. For these measurements a temporary pytest hook linked
+`cpu-cache/models` and `accelerator-cache/models` under the test's temporary
+directory to the prepared model directory before each run. The index subprocess
+reconstructs those paths from RuntimePaths and otherwise sees an empty cache.
+Run `uv run pytest tests/test_accelerator_acceptance.py` with that setup, then
+repeat with `CODE_INDEXING_EMBED_CALIBRATE=false`.
+
 ## Follow-up experiments
 
 - **Phase 2, inference** — Reuse composed token IDs from `token_batching._plan_span`

@@ -386,3 +386,37 @@ def test_right_padding_and_single_token_sequence_stay_invariant_and_finite(tmp_p
         last_token_normalize(
             mx.zeros((1, 0, HIDDEN), dtype=mx.float32), mx.zeros((1, 0), dtype=mx.int64)
         )
+
+
+def test_mlx_reuses_bounded_allocations_across_batches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from code_indexing_mcp import embedding_worker, mlx_backend
+
+    snapshot = _snapshot(tmp_path / "snapshot")
+    monkeypatch.setattr(mlx_backend, "resolve_model_snapshot", lambda *a, **kw: snapshot)
+    row = SimpleNamespace(ids=[1, 2, 3], attention_mask=[1, 1, 1])
+    tokenizer = SimpleNamespace(encode_batch=lambda texts: [row for _ in texts])
+    monkeypatch.setattr(mlx_backend, "load_tokenizer", lambda path: tokenizer)
+    limits = []
+    monkeypatch.setattr(mx, "set_cache_limit", limits.append)
+    monkeypatch.setattr(mx, "clear_cache", lambda: pytest.fail("cleared between batches"))
+    config = embedding_worker.WorkerConfig(str(tmp_path), True, 1, False, HIDDEN, accelerator="mlx")
+    commands = iter(
+        [
+            ("initialize", 8 * 1024**2),
+            ("embed", ["first", "second"]),
+            ("embed", ["first", "second"]),
+            ("stop", None),
+        ]
+    )
+    replies = []
+    connection = SimpleNamespace(
+        recv=lambda: next(commands), send=replies.append, close=lambda: None
+    )
+    embedding_worker._worker_main(connection, config)
+    assert limits == [8 * 1024**2]
+    assert [status for status, _ in replies] == ["initialized", "packed", "packed"]
+    assert replies[1] == replies[2]

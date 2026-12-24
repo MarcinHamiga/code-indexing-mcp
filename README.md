@@ -526,8 +526,10 @@ verified CPU float32 or MLX float16 model identities, and is disposable: delete 
 run is active to clear the reuse history. A report's `embedding_cache_status` is `active`,
 `disabled`, `bypassed`, or `error`; `reused_candidates` and `reused_segments` count replayed
 results, while `embedded_segments` and `embedded_tokens` count work sent to the embedding worker.
-Forced indexing and strict accelerator mode bypass passage reuse. A fresh worker first embeds a
-batch to establish tokenizer availability before later batches can reuse cached results. MLX
+Forced indexing and strict accelerator mode bypass passage reuse. The first nonempty lookup
+resolves the model identity and opens the cache. An ordinary run with no candidates reports
+`disabled`. Unused and bypassed caches leave the artifact and tokenizer digests unset.
+A cache hit can avoid worker startup. Writes require a verified tokenizer and producer. MLX
 identities include the locally resolved converted weights and conversion version; reuse stays
 disabled until that conversion exists.
 
@@ -1058,6 +1060,11 @@ artifact whose graph moved fails rather than returning vectors that no longer re
 conversion is written to `<cache>/models/mlx/<revision>-f2llm-v3-f16.safetensors` and memory-mapped
 afterwards; conversions left by superseded revisions or earlier layouts are deleted when the current
 one is written.
+
+The MLX worker reuses temporary buffers across microbatches. Its allocator cache target is
+1/32 of the effective memory ceiling, capped at 128 MiB. Actual retained memory can
+temporarily exceed that target. The parent still supervises worker RSS, and worker exit
+releases all retained buffers.
 
 A passage worker for an accelerator runs from that environment's own interpreter, dialling back to
 the serving process over an authenticated local socket. `multiprocessing` cannot cross that
