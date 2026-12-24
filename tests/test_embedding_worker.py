@@ -866,3 +866,18 @@ def test_model_load_and_inference_deadlines_can_be_configured_separately() -> No
         session.initialize()
 
     assert caught.value.details["command"] == "initialize"
+
+
+@pytest.mark.parametrize(("gib", "expected_mib"), [(1, 32), (2, 64), (8, 128)])
+def test_mlx_cache_budget_uses_initialize_payload_for_old_worker_compatibility(
+    gib: int, expected_mib: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = WorkerConfig("unused", True, 1, False, 640, accelerator="mlx")
+    session = EmbeddingWorkerSession(config, effective_ceiling_bytes=gib * 1024**3)
+    connection = _WiredConnection(ready=True, reply=("initialized", (("MlxMetalBackend",), 640)))
+    session._process = _WiredProcess(alive=True)
+    session._connection = connection
+    monkeypatch.setattr(session, "_sample_rss", lambda: (1024, 1024))
+    with session:
+        session.initialize()
+        assert connection.sent == [("initialize", expected_mib * 1024**2)]

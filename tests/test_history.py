@@ -73,6 +73,7 @@ def test_a_completed_run_round_trips_all_audit_fields(tmp_path: Path) -> None:
         worker_used=True,
         reused_candidates=2,
         reused_segments=5,
+        embedding_cache_setup_ms=7,
         embedding_cache_lookup_ms=3,
         embedding_cache_write_ms=4,
         embedding_cache_status="active",
@@ -104,6 +105,7 @@ def test_a_completed_run_round_trips_all_audit_fields(tmp_path: Path) -> None:
     assert run.worker_used is True
     assert run.reused_candidates == 2
     assert run.reused_segments == 5
+    assert run.embedding_cache_setup_ms == 7
     assert run.embedding_cache_lookup_ms == 3
     assert run.embedding_cache_write_ms == 4
     assert run.embedding_cache_status == "active"
@@ -371,6 +373,7 @@ def test_simultaneous_starts_on_a_pre_migration_schema_all_construct(tmp_path: P
                 "rebuild_reason",
                 "reused_candidates",
                 "reused_segments",
+                "embedding_cache_setup_ms",
                 "embedding_cache_lookup_ms",
                 "embedding_cache_write_ms",
                 "embedding_cache_status",
@@ -381,3 +384,4 @@ def test_simultaneous_starts_on_a_pre_migration_schema_all_construct(tmp_path: P
         with closing(sqlite3.connect(directory / "runs.sqlite")) as connection:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(runs)")}
         assert {"pid", "rebuild_reason", "embedding_cache_status"} <= columns
+        assert "embedding_cache_setup_ms" in columns

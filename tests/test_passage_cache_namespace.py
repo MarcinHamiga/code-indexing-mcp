@@ -1,14 +1,25 @@
+import struct
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from code_indexing_mcp.application import RuntimePaths
+from code_indexing_mcp.application import Application, RuntimePaths
 from code_indexing_mcp.backend_coordinator import BackendCoordinator
 from code_indexing_mcp.backends import Accelerator, BackendSelection, backend_for
 from code_indexing_mcp.direct_onnx import converted_onnx_path
-from code_indexing_mcp.embedding import DEFAULT_MODEL, FastEmbedder
+from code_indexing_mcp.embedding import (
+    DEFAULT_MODEL,
+    EmbeddedSegment,
+    FastEmbedder,
+    PassageCandidate,
+    SegmentPlan,
+)
 from code_indexing_mcp.mlx_backend import converted_weights_path
+from code_indexing_mcp.passage_cache import PassageEmbeddingCache, candidate_key
+from code_indexing_mcp.projects import initialize_project
+from code_indexing_mcp.settings import IndexSettings
 
 
 def _coordinator(tmp_path: Path) -> tuple[BackendCoordinator, Path, Path]:
@@ -99,3 +110,68 @@ def test_cpu_namespace_is_distinct_from_the_mlx_one(tmp_path: Path) -> None:
     assert cpu.tokenizer_digest == mlx.tokenizer_digest
     assert cpu.artifact_digest != mlx.artifact_digest
     assert cpu.project_id == mlx.project_id
+
+
+@pytest.mark.parametrize(("force", "strict"), [(False, False), (True, False), (False, True)])
+def test_passage_identity_is_only_resolved_on_demand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, force: bool, strict: bool
+) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    project = initialize_project(root)
+    app = Application(
+        RuntimePaths(data=tmp_path / "data", cache=tmp_path / "cache"),
+        settings=replace(IndexSettings.from_environment({}), embedding_strict=strict),
+        _enable_index_worker=False,
+    )
+    calls = []
+    monkeypatch.setattr(app.backends, "passage_cache_namespace", lambda pid: calls.append(pid))
+    factory = app.indexer.passage_cache_factory
+    assert factory is not None
+    with factory(project, force) as reuse:
+        assert not calls
+        candidates = [PassageCandidate("header", "text")]
+        for _ in range(2):
+            assert reuse.lookup(candidates, SegmentPlan()) == ({}, [0])
+        assert calls == ([] if force or strict else [project.id])
+        assert reuse.status == ("bypassed" if force or strict else "disabled")
+    assert not (app.paths.cache / "passage-embeddings.sqlite3").exists()
+
+
+def test_deferred_namespaces_preserve_cpu_fallback_identity(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    project = initialize_project(root)
+    coordinator, weights, onnx_file = _coordinator(tmp_path)
+    weights.write_bytes(b"weights")
+    onnx_file.write_bytes(b"onnx")
+    app = Application(
+        coordinator.paths, settings=IndexSettings.from_environment({}), _enable_index_worker=False
+    )
+    app.backends = coordinator
+    factory = app.indexer.passage_cache_factory
+    assert factory is not None
+    path = app.paths.cache / "passage-embeddings.sqlite3"
+    candidate = PassageCandidate("header", "text")
+    plan = SegmentPlan()
+
+    segment = EmbeddedSegment(0, 4, 1, struct.pack("<f", 1.0) * coordinator.embedder.dimension)
+    with factory(project, False) as reuse:
+        assert reuse.lookup([], plan) == ({}, [])
+        assert reuse.namespace is None and not path.exists()
+        reuse.store(
+            [candidate],
+            {0: [segment]},
+            plan,
+            producer=SimpleNamespace(backend_used="cpu", tokenizer_available=True),
+        )
+        assert reuse.namespace is not None
+        assert reuse.namespace.producer == "mlx-float16"
+        (cpu,) = reuse.alternate_namespaces
+        assert cpu.producer == "cpu-float32"
+        mlx_key = candidate_key(reuse.namespace, candidate, plan)
+        cpu_key = candidate_key(cpu, candidate, plan)
+    with PassageEmbeddingCache(path, dimension=cpu.dimension) as cache:
+        assert cache.get_many([mlx_key, cpu_key]) == {cpu_key: [segment]}
+    with factory(project, False) as reuse:
+        assert reuse.lookup([candidate], plan) == ({0: [segment]}, [])

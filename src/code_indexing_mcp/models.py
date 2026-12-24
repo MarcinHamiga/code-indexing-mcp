@@ -860,6 +860,7 @@ class IndexReport(FrozenModel):
     # embedded_chunks and worker counters retain their existing meanings.
     reused_candidates: int = 0
     reused_segments: int = 0
+    embedding_cache_setup_ms: int = 0
     embedding_cache_lookup_ms: int = 0
     embedding_cache_write_ms: int = 0
     embedding_cache_status: str | None = None
@@ -1228,6 +1229,7 @@ class RunAudit(FrozenModel):
     worker_used: bool = False
     reused_candidates: int = 0
     reused_segments: int = 0
+    embedding_cache_setup_ms: int = 0
     embedding_cache_lookup_ms: int = 0
     embedding_cache_write_ms: int = 0
     embedding_cache_status: str | None = None

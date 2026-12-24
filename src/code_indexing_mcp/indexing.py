@@ -641,6 +641,7 @@ class Indexer:
                         worker_used=report.worker_used,
                         reused_candidates=report.reused_candidates,
                         reused_segments=report.reused_segments,
+                        embedding_cache_setup_ms=report.embedding_cache_setup_ms,
                         embedding_cache_lookup_ms=report.embedding_cache_lookup_ms,
                         embedding_cache_write_ms=report.embedding_cache_write_ms,
                         embedding_cache_status=report.embedding_cache_status,
@@ -1431,6 +1432,7 @@ class Indexer:
                         update={
                             "reused_candidates": passage_reuse.reused_candidates,
                             "reused_segments": passage_reuse.reused_segments,
+                            "embedding_cache_setup_ms": passage_reuse.setup_duration_ms,
                             "embedding_cache_lookup_ms": passage_reuse.lookup_duration_ms,
                             "embedding_cache_write_ms": passage_reuse.write_duration_ms,
                             "embedding_cache_status": passage_reuse.status,
@@ -1559,6 +1561,7 @@ class Indexer:
             "phase_durations_ms": {
                 "scan": timer.milliseconds("scan"),
                 "parse": timer.milliseconds("parse"),
+                "cache_setup": passage_reuse.setup_duration_ms if passage_reuse is not None else 0,
                 "embed": timer.milliseconds("embed"),
                 "commit": timer.milliseconds("commit"),
                 "reference_extraction": reference_extraction_ns // 1_000_000,
@@ -1596,12 +1599,17 @@ class Indexer:
         if state.partition is None:
             raise RuntimeError("index scan has no pinned partition")
         slot_id = state.partition.slot_id
+        if passage_reuse is not None and not isinstance(passage_embedder, SegmentingEmbedder):
+            passage_reuse = None
         for group in _candidate_groups(candidates):
             active = [
                 candidate for candidate in group if state.pending[candidate.owner].error is None
             ]
             if not active:
                 continue
+            if passage_reuse is not None:
+                # Keep first-use hashing and SQLite setup out of embedding time.
+                passage_reuse.prepare()
             with timer.measure("embed"):
                 try:
                     succeeded, failed, retries = self._embed_candidates(
@@ -2741,7 +2749,7 @@ class Indexer:
         int,
     ]:
         """Embed a bounded group, reusing hits and bisecting misses."""
-        if passage_reuse is not None and isinstance(passage_embedder, SegmentingEmbedder):
+        if passage_reuse is not None:
             planned_candidates = [
                 PassageCandidate(candidate.chunk.embedding_prefix, candidate.chunk.content)
                 for candidate in candidates

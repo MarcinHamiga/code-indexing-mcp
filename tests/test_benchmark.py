@@ -58,6 +58,7 @@ class BenchmarkApplication:
             duration_ms=self.duration_ms,
             embedding_backend="cpu",
             embedding_batch_size=8,
+            embedding_cache_setup_ms=7,
             staged_reference_rows=12,
             reference_extraction_duration_ms=12,
         )
@@ -182,6 +183,7 @@ def test_the_benchmark_derives_the_numbers_it_publishes(tmp_path: Path) -> None:
         assert scenario["embedding_backend"] == "cpu"
         assert scenario["embedding_batch_size"] == 8
         assert scenario["embedding_cache_status"] is None
+        assert scenario["embedding_cache_setup_ms"] == 7
         assert scenario["embedding_cache_lookup_ms"] == 0
         assert scenario["embedding_cache_write_ms"] == 0
         # Wall time is measured independently of the report's own duration, so

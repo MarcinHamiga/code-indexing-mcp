@@ -321,6 +321,14 @@ class MlxEmbedding:
         mx.eval(self.model(mx.zeros((1, 2), dtype=mx.int64), mx.ones((1, 2), dtype=mx.int64)))
         self.resolved_providers: tuple[str, ...] = (MLX_PROVIDER,)
 
+    @staticmethod
+    def set_cache_limit(cache_bytes: int) -> None:
+        """Bound allocator reuse for this disposable worker before inference."""
+        import mlx.core as mx
+
+        # Process-wide buffers are released on worker exit, including RSS retries.
+        mx.set_cache_limit(cache_bytes)
+
     def passage_embed(self, documents: str | Iterable[str]) -> Iterable[FloatArray]:
         import mlx.core as mx
 
@@ -337,5 +345,4 @@ class MlxEmbedding:
         pooled = last_token_normalize(self.model(input_ids, attention_mask), attention_mask)
         mx.eval(pooled)
         rows: NDArray[np.float32] = np.asarray(pooled, dtype=np.float32)
-        mx.clear_cache()
         yield from rows

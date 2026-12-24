@@ -504,3 +504,69 @@ def test_a_cache_opened_or_read_while_another_process_holds_the_file_stays_usabl
             assert list(cache.get_many(["seed"])) == ["seed"]
     finally:
         blocker.close()
+
+
+def test_eviction_reads_oldest_entries_in_batches(tmp_path: Path) -> None:
+    size = encode_segments(_segments(), dimension=DIMENSION).payload_bytes
+    with PassageEmbeddingCache(
+        tmp_path / "cache", dimension=DIMENSION, max_payload_bytes=256 * size
+    ) as cache:
+        cache.put_many({f"old-{i}": _segments() for i in range(256)})
+        connection = cache._connection
+        assert connection is not None
+        sql: list[str] = []
+        connection.set_trace_callback(sql.append)
+        incoming = {f"new-{i}": _segments() for i in range(256)}
+        cache.put_many(incoming)
+        assert cache.get_many(list(incoming)) == incoming
+        assert cache.payload_bytes == 256 * size
+        assert len([q for q in sql if "ORDER BY written_at_ns" in q]) <= 3
+
+
+@pytest.mark.parametrize("timestamps", [(10, 10, 10, 10), (10, 11, 9, 12)])
+def test_bulk_eviction_reorders_inserts_when_clock_stalls_or_rewinds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timestamps: tuple[int, ...]
+) -> None:
+    clock = iter(timestamps)
+    monkeypatch.setattr("code_indexing_mcp.passage_cache.time.time_ns", lambda: next(clock))
+    size = encode_segments(_segments(), dimension=DIMENSION).payload_bytes
+    with PassageEmbeddingCache(
+        tmp_path / "cache", dimension=DIMENSION, max_payload_bytes=2 * size
+    ) as cache:
+        cache.put_many({key: _segments() for key in "bc"})
+        # Inserting a evicts b. The new a sorts before the prefetched c,
+        # so inserting d must evict a, just as a separate write would.
+        cache.put_many({key: _segments() for key in "ad"})
+        assert set(cache.get_many(list("abcd"))) == {"c", "d"}
+        assert cache.payload_bytes == 2 * size
+
+
+def test_bulk_eviction_matches_sequential_replacements(tmp_path: Path) -> None:
+    from code_indexing_mcp.passage_cache import PassageCacheEntry
+
+    size = encode_segments(_segments(), dimension=DIMENSION).payload_bytes
+    initial = {key: _segments() for key in "abcdefgh"}
+    changes = [
+        PassageCacheEntry(key, tuple(_larger_segments() if i % 3 else _segments()))
+        for i, key in enumerate("ibjckkbmlnopq")
+    ]
+
+    def run(name: str, bulk: bool) -> dict[str, list[EmbeddedSegment]]:
+        with PassageEmbeddingCache(
+            tmp_path / name, dimension=DIMENSION, max_payload_bytes=8 * size
+        ) as cache:
+            cache.put_many(initial)
+            if bulk:
+                cache.put_many(changes)
+            else:
+                for entry in changes:
+                    cache.put_many([entry])
+            actual = cache.get_many(list("abcdefghijklmnopq"))
+            assert not cache.disabled
+            assert cache.payload_bytes == sum(
+                encode_segments(v, dimension=DIMENSION).payload_bytes for v in actual.values()
+            )
+            assert cache.payload_bytes <= 8 * size
+            return actual
+
+    assert run("bulk", True) == run("single", False)
